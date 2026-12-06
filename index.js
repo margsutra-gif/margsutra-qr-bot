@@ -6,7 +6,8 @@ const {
   default: makeWASocket,
   useMultiFileAuthState,
   DisconnectReason,
-  fetchLatestBaileysVersion
+  fetchLatestBaileysVersion,
+  Browsers
 } = require("@whiskeysockets/baileys");
 
 const app = express();
@@ -14,6 +15,7 @@ const PORT = process.env.PORT || 3000;
 const GROQ_API_KEY = (process.env.GROQ_API_KEY || "").trim();
 
 let latestQR = null;
+let lastError = "";
 let isConnected = false;
 let cachedPages = {};
 let lastFetchedTime = 0;
@@ -185,69 +187,80 @@ ${websiteContext}`;
 }
 
 async function startWhatsAppBot() {
-  const { state, saveCreds } = await useMultiFileAuthState("auth_info");
-  const { version } = await fetchLatestBaileysVersion();
+  try {
+    const { state, saveCreds } = await useMultiFileAuthState("/tmp/auth_info");
+    const { version } = await fetchLatestBaileysVersion();
 
-  const sock = makeWASocket({
-    version,
-    logger: pino({ level: "silent" }),
-    auth: state,
-    browser: ["Marg Sutra Bot", "Chrome", "1.0.0"]
-  });
+    const sock = makeWASocket({
+      version,
+      logger: pino({ level: "silent" }),
+      auth: state,
+      browser: Browsers.macOS("Desktop"),
+      syncFullHistory: false,
+      connectTimeoutMs: 60000
+    });
 
-  sock.ev.on("creds.update", saveCreds);
+    sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", async (update) => {
-    const { connection, lastDisconnect, qr } = update;
+    sock.ev.on("connection.update", async (update) => {
+      const { connection, lastDisconnect, qr } = update;
 
-    if (qr) {
-      latestQR = await QRCode.toDataURL(qr);
-      isConnected = false;
-      console.log("New QR Code generated!");
-    }
-
-    if (connection === "open") {
-      isConnected = true;
-      latestQR = null;
-      console.log("WhatsApp Connected Successfully!");
-    }
-
-    if (connection === "close") {
-      isConnected = false;
-      const shouldReconnect =
-        lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-      if (shouldReconnect) {
-        setTimeout(startWhatsAppBot, 3000);
+      if (qr) {
+        latestQR = await QRCode.toDataURL(qr);
+        isConnected = false;
+        lastError = "";
+        console.log("New QR Code generated!");
       }
-    }
-  });
 
-  sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
-
-    for (const msg of messages) {
-      if (!msg.message || msg.key.fromMe) continue;
-      const remoteJid = msg.key.remoteJid;
-      if (!remoteJid || remoteJid.endsWith("@g.us") || remoteJid === "status@broadcast") continue;
-
-      const userText =
-        msg.message.conversation ||
-        msg.message.extendedTextMessage?.text ||
-        "";
-
-      if (!userText.trim()) continue;
-
-      try {
-        await sock.sendPresenceUpdate("composing", remoteJid);
-        await new Promise((r) => setTimeout(r, 2000));
-        const reply = await getAiReply(userText);
-        await sock.sendMessage(remoteJid, { text: reply });
-        await sock.sendPresenceUpdate("paused", remoteJid);
-      } catch (err) {
-        console.log("Message Reply Error:", err.message);
+      if (connection === "open") {
+        isConnected = true;
+        latestQR = null;
+        lastError = "";
+        console.log("WhatsApp Connected Successfully!");
       }
-    }
-  });
+
+      if (connection === "close") {
+        isConnected = false;
+        const statusCode = lastDisconnect?.error?.output?.statusCode;
+        lastError = `Disconnected (Code: ${statusCode || "unknown"})`;
+        console.log("Connection closed:", lastError);
+        if (statusCode !== DisconnectReason.loggedOut) {
+          setTimeout(startWhatsAppBot, 4000);
+        }
+      }
+    });
+
+    sock.ev.on("messages.upsert", async ({ messages, type }) => {
+      if (type !== "notify") return;
+
+      for (const msg of messages) {
+        if (!msg.message || msg.key.fromMe) continue;
+        const remoteJid = msg.key.remoteJid;
+        if (!remoteJid || remoteJid.endsWith("@g.us") || remoteJid === "status@broadcast") continue;
+
+        const userText =
+          msg.message.conversation ||
+          msg.message.extendedTextMessage?.text ||
+          "";
+
+        if (!userText.trim()) continue;
+
+        try {
+          await sock.sendPresenceUpdate("composing", remoteJid);
+          await new Promise((r) => setTimeout(r, 2000));
+          const reply = await getAiReply(userText);
+          await sock.sendMessage(remoteJid, { text: reply });
+          await sock.sendPresenceUpdate("paused", remoteJid);
+        } catch (err) {
+          console.log("Message Reply Error:", err.message);
+        }
+      }
+    });
+  } catch (err) {
+    lastError = err.message;
+    console.log("Start Bot Error:", err.message);
+    setTimeout(startWhatsAppBot, 5000);
+  }
 }
 
 app.get("/", (req, res) => {
@@ -271,6 +284,7 @@ app.get("/", (req, res) => {
     res.send(`
       <div style="font-family:sans-serif;text-align:center;margin-top:60px;">
         <h2>⏳ QR कोड तैयार हो रहा है... कृपया 5 सेकंड रुकें।</h2>
+        <p style="color:#666;">${lastError}</p>
         <script>setTimeout(() => location.reload(), 5000);</script>
       </div>
     `);
