@@ -6,7 +6,7 @@
     "start": "node index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.20",
+    "@whiskeysockets/baileys": "latest",
     "express": "^4.19.2",
     "axios": "^1.7.2",
     "qrcode": "^1.5.3",
